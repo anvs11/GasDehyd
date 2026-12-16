@@ -8,6 +8,9 @@ from .thermodynamics import equilibrium_point, water_content_g_m3, point_from_co
 class ModelError(ValueError):
     """Invalid or unsupported physical regime."""
 
+class CorrelationDomainError(ModelError):
+    """Converged rich concentration outside the DEG equilibrium table."""
+
 @dataclass(frozen=True)
 class AbsorberInput:
     q_std_m3_day: float = 5e6
@@ -110,7 +113,7 @@ def solve_absorber(a: AbsorberInput) -> AbsorberResult:
     cumulative = np.cumsum(d)
     total = float(cumulative[-1]); water = scale_m*total
     if concentration(total) < 50-1e-8:
-        raise ModelError('Концентрация насыщенного ДЭГ ниже 50 %: за пределами равновесной корреляции.')
+        raise CorrelationDomainError('Концентрация насыщенного ДЭГ ниже 50 %: за пределами равновесной корреляции.')
     stages=[]; errors=[]
     for i,di in enumerate(d):
         s = float(cumulative[i]); prev = s-float(di)
