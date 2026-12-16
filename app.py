@@ -13,7 +13,7 @@ from model.plant import single_line, parallel_lines, reserve_line, SplitLimits, 
 from model.solver import design_plant
 
 ROOT = Path(__file__).resolve().parent
-app = FastAPI(title='GasDehyd', version='0.5.0')
+app = FastAPI(title='GasDehyd', version='0.5.1')
 
 class Case(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
@@ -122,6 +122,7 @@ class Sweep(BaseModel):
     case: Case
     x: str
     y: str
+    y2: str | None = None
     scope: Literal['plant','a','b'] = 'plant'
     start: float
     end: float
@@ -135,7 +136,7 @@ def sweep_catalog():
 
 @app.post('/api/sweep')
 def sweep(s: Sweep):
-    if s.x not in SWEEP_X or s.y not in SWEEP_Y:
+    if s.x not in SWEEP_X or s.y not in SWEEP_Y or (s.y2 is not None and (s.y2 not in SWEEP_Y or s.y2==s.y)):
         raise HTTPException(422, 'Неизвестный параметр оси.')
     _,lo,hi,mode=SWEEP_X[s.x]
     c=s.case
@@ -143,9 +144,10 @@ def sweep(s: Sweep):
         raise HTTPException(422, 'Параметр не управляется в выбранном режиме или относится к отключённой колонне.')
     if s.scope=='b' and c.topology=='single':
         raise HTTPException(422, 'В конфигурации нет А-102.')
-    _,path,scale,scope=SWEEP_Y[s.y]
-    if scope=='plant' and s.scope!='plant' or scope=='line' and s.scope=='plant':
-        raise HTTPException(422, 'Показатель недоступен для выбранного объекта.')
+    for key in [s.y]+([s.y2] if s.y2 else []):
+        scope=SWEEP_Y[key][3]
+        if scope=='plant' and s.scope!='plant' or scope=='line' and s.scope=='plant':
+            raise HTTPException(422, 'Показатель недоступен для выбранного объекта.')
     if not lo<=s.start<s.end<=hi:
         raise HTTPException(422, f'Диапазон оси X должен возрастать и находиться в пределах {lo:g}…{hi:g}.')
     if s.x.startswith('trays_'):
@@ -159,8 +161,20 @@ def sweep(s: Sweep):
     if s.proportional and (s.x!='gas_split' or c.topology!='parallel'):
         raise HTTPException(422, 'Пропорциональное изменение ДЭГ применимо только к доле газа.')
     rows=[]
+    rows2=[]
+    def extract(p, key):
+        _,path,scale,_=SWEEP_Y[key]
+        if s.scope=='plant':
+            obj=p
+            for part in path.split('.'): obj=obj.get(part) if isinstance(obj,dict) else None
+        else:
+            line=p['lines'][0 if s.scope=='a' else 1]
+            absorber=line['absorber']
+            obj=None if not line['active'] else line.get(path) if path in ('load_pct','lean_flow_kg_h') else absorber.get('rich_pct' if key=='rich_pct' else path) if absorber else None
+        return obj*scale if obj is not None and isfinite(obj) else None
     for x in values:
         row={'x':x,'y':None,'status':'ok','message':'','target_met':None,'capacity_ok':None,'rich_ok':None}
+        row2=None
         try:
             data=c.model_dump();data[s.x]=x
             if s.proportional: data['deg_split']=x
@@ -171,25 +185,25 @@ def sweep(s: Sweep):
                 row.update(status='unsupported',message='Нет расчётного режима.')
             else:
                 row.update(target_met=p['target_met'],capacity_ok=p['capacity_ok'],rich_ok=p['rich_ok'])
-                if s.scope=='plant':
-                    obj=p
-                    for key in path.split('.'): obj=obj.get(key) if isinstance(obj,dict) else None
-                else:
-                    line=p['lines'][0 if s.scope=='a' else 1]
-                    absorber=line['absorber']
-                    obj=None if not line['active'] else line.get(path) if path in ('load_pct','lean_flow_kg_h') else absorber.get('rich_pct' if s.y=='rich_pct' else path) if absorber else None
-                if obj is None or not isfinite(obj):
-                    row.update(status='undefined',message='Показатель не определён для этого режима.')
-                else:
-                    row['y']=obj*scale
-                    if not all((p['target_met'],p['capacity_ok'],p['rich_ok'])):
-                        row.update(status='warning',message='; '.join(k for k,ok in [('ТТР не достигнута',p['target_met']),('Превышена номинальная мощность',p['capacity_ok']),('Нарушен предел насыщенного ДЭГ',p['rich_ok'])] if not ok))
+                if not all((p['target_met'],p['capacity_ok'],p['rich_ok'])):
+                    row.update(status='warning',message='; '.join(k for k,ok in [('ТТР не достигнута',p['target_met']),('Превышена номинальная мощность',p['capacity_ok']),('Нарушен предел насыщенного ДЭГ',p['rich_ok'])] if not ok))
+                row2=row.copy()
+                for dest,key in [(row,s.y)]+([(row2,s.y2)] if s.y2 else []):
+                    dest['y']=extract(p,key)
+                    if dest['y'] is None:
+                        dest.update(status='undefined',message='Показатель не определён для этого режима.')
         except ValidationError as e:
             row.update(status='invalid',message='; '.join(f"{v['loc'][-1]}: {v['msg']}" for v in e.errors()))
         except HTTPException as e:
             row.update(status='invalid',message=str(e.detail))
         rows.append(row)
-    return {'spec':s.model_dump(),'x_label':SWEEP_X[s.x][0],'y_label':SWEEP_Y[s.y][0],'rows':rows}
+        if s.y2: rows2.append(row2 if row2 is not None else row.copy())
+    return {'spec':s.model_dump(),'x_label':SWEEP_X[s.x][0],'y_label':SWEEP_Y[s.y][0],'rows':rows, **({'y2_label':SWEEP_Y[s.y2][0],'rows2':rows2} if s.y2 else {})}
+
+@app.post('/api/scenario/validate')
+def validate_scenario(c: Case):
+    # Schema validation only: physical feasibility is checked per calculation.
+    return c.model_dump()
 
 @app.get('/api/methodology')
 def methodology():

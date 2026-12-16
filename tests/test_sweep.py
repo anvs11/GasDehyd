@@ -40,3 +40,32 @@ class SweepTest(unittest.TestCase):
             self.assertEqual(self.client.post('/api/sweep',json={**base,**extra}).status_code,422,extra)
     def test_catalog(self):
         r=self.client.get('/api/sweep/catalog').json();self.assertIn('gas_split',r['x']);self.assertIn('net_heat_kw',r['y'])
+
+    def test_dual_axis_one_calculation_per_point(self):
+        from unittest.mock import patch
+        from app import calculate
+        with patch('app.calculate', wraps=calculate) as mock:
+            r=self.run_sweep(y2='net_heat_kw')
+            self.assertEqual(mock.call_count,3)
+        other=self.run_sweep(y='net_heat_kw')
+        self.assertEqual(r['rows2'],other['rows'])
+        self.assertEqual(r['rows'],self.run_sweep()['rows'])
+        self.assertEqual(r['y2_label'],'Тепло регенерации, кВт')
+    def test_dual_axis_undefined_is_independent(self):
+        r=self.run_sweep(x='circulation',y='outlet_point_c',y2='rich_pct',start=0,end=10,points=2)
+        self.assertIsNotNone(r['rows'][0]['y'])
+        self.assertIsNone(r['rows2'][0]['y'])
+        self.assertEqual(r['rows2'][0]['status'],'undefined')
+    def test_dual_axis_unreachable(self):
+        r=self.run_sweep(case={'mode':'design'},x='target',y2='net_heat_kw',start=-10,end=-9,points=2)
+        self.assertEqual(r['rows'],r['rows2'])
+        self.assertTrue(all(p['y'] is None for p in r['rows2']))
+    def test_dual_axis_scope_and_same_key_rejected(self):
+        base=dict(case={},x='q',y='outlet_point_c',start=1,end=5,points=3)
+        for extra in [dict(y2='outlet_point_c'),dict(y2='load_pct'),dict(y2='net_heat_kw',scope='a'),dict(y2='__dict__')]:
+            self.assertEqual(self.client.post('/api/sweep',json={**base,**extra}).status_code,422)
+    def test_scenario_schema_validation(self):
+        r=self.client.post('/api/scenario/validate',json={'topology':'parallel','gas_split':65.3,'deg_split':61})
+        self.assertEqual(r.status_code,200);self.assertEqual(r.json()['gas_split'],65.3);self.assertEqual(r.json()['trays_a'],10)
+        for extra in [dict(lean_pct=10),dict(trays_a=3.5),dict(q=0),dict(unknown=1)]:
+            self.assertEqual(self.client.post('/api/scenario/validate',json=extra).status_code,422)
