@@ -18,8 +18,8 @@ def api(path,opts):
 
 def main():
     f=ROOT/'frontend'; h=(f/'index.html').read_text(encoding='utf-8')
-    h=h.replace('<link rel="stylesheet" href="/static/styles.css">','<style>'+(f/'styles.css').read_text(encoding='utf-8')+'</style>').replace('<script defer src="/static/app.js"></script>','').replace('<script defer src="/static/flowsheet.js"></script>','')
-    h=h.replace('</body>','<script>window.fetch=async (p,o={})=>{let r=await localApi(p,o);return {ok:r.ok,json:async()=>r.body}};</script><script>'+(f/'flowsheet.js').read_text(encoding='utf-8')+'</script><script>'+(f/'app.js').read_text(encoding='utf-8')+'</script></body>')
+    h=h.replace('<link rel="stylesheet" href="/static/styles.css">','<style>'+(f/'styles.css').read_text(encoding='utf-8')+'</style>').replace('<script defer src="/static/app.js"></script>','').replace('<script defer src="/static/flowsheet.js"></script>','').replace('<script defer src="/static/analysis.js"></script>','')
+    h=h.replace('</body>','<script>window.fetch=async (p,o={})=>{let r=await localApi(p,o);return {ok:r.ok,json:async()=>r.body}};</script><script>'+(f/'flowsheet.js').read_text(encoding='utf-8')+'</script><script>'+(f/'app.js').read_text(encoding='utf-8')+'</script><script>'+(f/'analysis.js').read_text(encoding='utf-8')+'</script></body>')
     shots=Path(os.environ['GASDEHYD_SHOTS']) if 'GASDEHYD_SHOTS' in os.environ else None
     if shots: shots.mkdir(parents=True,exist_ok=True)
     with sync_playwright() as pw:
@@ -42,6 +42,22 @@ def main():
         page.click('[data-tab=profile]');assert page.locator('.profile-plot').count()==3
         if shots: page.screenshot(path=str(shots/'p4_profile.png'),full_page=True)
         page.click('[data-tab=streams]');assert 'G-04' in page.locator('#streams').inner_text();page.click('[data-tab=method]');assert page.locator('.source-list a').count()>=6
+        assert page.locator('.doc h3').count()>=1;assert not page.locator('.doc').inner_text().startswith('#');assert page.locator('#theme option').count()==2
+        page.fill('#rich_min','10');page.wait_for_selector('#calc-banner[data-state=error]');assert '50' in page.locator('#calc-description').inner_text();assert page.locator('#rich_min').get_attribute('aria-invalid')=='true';assert page.locator('#stale').is_visible()
+        if shots: page.screenshot(path=str(shots/'p5_error.png'),full_page=False)
+        page.uncheck('#auto');page.click('#calculate');page.wait_for_selector('#calc-banner[data-state=error]');assert '50' in page.locator('#calc-description').inner_text()
+        page.fill('#rich_min','');page.evaluate("() => {window.realFetch=window.fetch; window.fetch=async (p,o)=>{await new Promise(r=>setTimeout(r,500));return window.realFetch(p,o)}}");page.click('#calculate');page.wait_for_selector('#calc-banner[data-state=running]');assert page.locator('#calculate').is_disabled();wait();page.evaluate('() => {window.fetch=window.realFetch}');assert page.locator('#calc-time').inner_text();assert not page.locator('#stale').is_visible()
+        page.click('[data-tab=analysis]');page.select_option('#sweep-x','q');page.select_option('#sweep-y','outlet_point_c');page.fill('#sweep-start','1');page.fill('#sweep-end','5');page.fill('#sweep-count','5');page.click('#sweep-run');page.wait_for_selector('#sweep-svg-image');assert page.locator('#sweep-svg-image circle').count()==5
+        page.fill('#circulation','12');page.fill('#sweep-name','12 т/ч');page.click('#sweep-add');page.wait_for_function("document.querySelectorAll('#sweep-svg-image circle').length===10");assert page.locator('#sweep-legend button').count()==2
+        for key,ext in [('csv','csv'),('svg','svg'),('png','png'),('save','json')]:
+            with page.expect_download() as info: page.click('#sweep-'+key)
+            item=info.value;assert item.suggested_filename.endswith('.'+ext)
+            assert item.path().stat().st_size>100
+            if key=='save':
+                page.click('#sweep-clear');page.locator('#sweep-file').set_input_files(str(item.path()));page.wait_for_function("document.querySelectorAll('#sweep-svg-image circle').length===10")
+        if shots: page.screenshot(path=str(shots/'p5_analysis.png'),full_page=True)
+        page.click('[data-tab=method]');
+        if shots: page.screenshot(path=str(shots/'p5_method.png'),full_page=True)
         assert not errors,errors
         browser.close();print('Browser smoke: passed (real API via in-process bridge; not live HTTP navigation).')
 if __name__=='__main__':main()

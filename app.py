@@ -2,6 +2,8 @@
 from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
+from math import isfinite
+from pydantic import ValidationError
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -11,7 +13,7 @@ from model.plant import single_line, parallel_lines, reserve_line, SplitLimits, 
 from model.solver import design_plant
 
 ROOT = Path(__file__).resolve().parent
-app = FastAPI(title='GasDehyd', version='0.4.0')
+app = FastAPI(title='GasDehyd', version='0.5.0')
 
 class Case(BaseModel):
     model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
@@ -75,6 +77,119 @@ def calculate(c: Case):
         return {'input':c.model_dump(),'plant':asdict(result) if result is not None else None,'design':design,'nominal_window_pct':None if window is None else [x*100 for x in window]}
     except (ModelError, ValueError) as e:
         raise HTTPException(422,detail=str(e)) from e
+
+# Controlled sensitivity analysis: every sample goes through the same calculation API.
+# Labels and domains are server-side, not free-form Python expressions.
+SWEEP_X = {
+    'q': ('Расход газа, млн ст. м³/сут', .001, 100, 'all'),
+    'pressure': ('Давление абс., МПа', .1, 15, 'all'),
+    'gas_temp': ('Температура газа, °C', 10, 50, 'all'),
+    'contact_temp': ('Температура контакта, °C', 10, 50, 'all'),
+    'inlet_point': ('ТТР входа, °C', -80, 50, 'all'),
+    'lean_pct': ('Тощий ДЭГ, масс. %', 96, 98, 'all'),
+    'circulation': ('Циркуляция ДЭГ, т/ч', 0, 1000, 'direct'),
+    'target': ('Целевая ТТР, °C', -80, 50, 'all'),
+    'gas_split': ('Доля газа А-101, %', 0, 100, 'parallel'),
+    'deg_split': ('Доля ДЭГ А-101, %', 0, 100, 'parallel'),
+    'trays_a': ('Число тарелок А-101', 0, 40, 'all'),
+    'trays_b': ('Число тарелок А-102', 0, 40, 'two'),
+    'efficiency_a': ('КПД тарелок А-101, %', 0, 100, 'all'),
+    'efficiency_b': ('КПД тарелок А-102, %', 0, 100, 'two'),
+    'regen_temp': ('Температура регенерации, °C', 150, 165, 'all'),
+    'recovery': ('Рекуперация, %', 0, 90, 'all'),
+    'rich_min': ('Минимум насыщенного ДЭГ, %', 50, 97.99, 'all'),
+    'max_flow': ('Макс. циркуляция поиска, т/ч', 0, 1000, 'design'),
+}
+# Scope-specific output fields. Scale converts the model's internal kg/h to t/h.
+SWEEP_Y = {
+    'outlet_point_c': ('ТТР выхода, °C', 'outlet_point_c', 1, 'both'),
+    'inlet_point_c': ('ТТР входа, °C', 'inlet_point_c', 1, 'both'),
+    'depression_c': ('Депрессия ТТР, °C', 'depression_c', 1, 'plant'),
+    'outlet_w': ('Влажность выхода, г/ст. м³', 'outlet_w', 1, 'both'),
+    'inlet_w': ('Влажность входа, г/ст. м³', 'inlet_w', 1, 'both'),
+    'water_kg_h': ('Съём воды, кг/ч', 'water_kg_h', 1, 'both'),
+    'removal_pct': ('Степень удаления воды, %', 'removal_pct', 1, 'plant'),
+    'lean_flow_kg_h': ('Циркуляция ДЭГ, т/ч', 'lean_flow_kg_h', .001, 'both'),
+    'lean_pct': ('Тощий ДЭГ, масс. %', 'lean_pct', 1, 'both'),
+    'rich_pct': ('Насыщенный ДЭГ, масс. %', 'regenerator.rich_pct', 1, 'both'),
+    'net_heat_kw': ('Тепло регенерации, кВт', 'regenerator.net_heat_kw', 1, 'plant'),
+    'load_pct': ('Загрузка колонны, %', 'load_pct', 1, 'line'),
+    'equilibrium_point_c': ('Равновесная ТТР, °C', 'equilibrium_point_c', 1, 'line'),
+}
+
+class Sweep(BaseModel):
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False)
+    case: Case
+    x: str
+    y: str
+    scope: Literal['plant','a','b'] = 'plant'
+    start: float
+    end: float
+    points: int = Field(21, ge=2, le=101, strict=True)
+    proportional: bool = False
+
+@app.get('/api/sweep/catalog')
+def sweep_catalog():
+    return {'x': {k:dict(label=v[0], min=v[1], max=v[2], mode=v[3], integer=k.startswith('trays_')) for k,v in SWEEP_X.items()},
+            'y': {k:dict(label=v[0], scope=v[3]) for k,v in SWEEP_Y.items()}}
+
+@app.post('/api/sweep')
+def sweep(s: Sweep):
+    if s.x not in SWEEP_X or s.y not in SWEEP_Y:
+        raise HTTPException(422, 'Неизвестный параметр оси.')
+    _,lo,hi,mode=SWEEP_X[s.x]
+    c=s.case
+    if (mode in ('direct','design') and c.mode!=mode or mode=='parallel' and c.topology!='parallel' or mode=='two' and c.topology=='single' or s.x=='lean_pct' and c.mode=='design' and c.concentration_search or s.x in ('trays_a','efficiency_a') and c.topology=='reserve_b' or s.x in ('trays_b','efficiency_b') and c.topology=='reserve_a'):
+        raise HTTPException(422, 'Параметр не управляется в выбранном режиме или относится к отключённой колонне.')
+    if s.scope=='b' and c.topology=='single':
+        raise HTTPException(422, 'В конфигурации нет А-102.')
+    _,path,scale,scope=SWEEP_Y[s.y]
+    if scope=='plant' and s.scope!='plant' or scope=='line' and s.scope=='plant':
+        raise HTTPException(422, 'Показатель недоступен для выбранного объекта.')
+    if not lo<=s.start<s.end<=hi:
+        raise HTTPException(422, f'Диапазон оси X должен возрастать и находиться в пределах {lo:g}…{hi:g}.')
+    if s.x.startswith('trays_'):
+        if not s.start.is_integer() or not s.end.is_integer():
+            raise HTTPException(422, 'Границы числа тарелок должны быть целыми.')
+        # Sample each integer, no duplicate or fractional trays.
+        values=list(range(int(s.start),int(s.end)+1))
+    else:
+        values=[s.start+(s.end-s.start)*i/(s.points-1) for i in range(s.points)]
+        values[-1]=s.end
+    if s.proportional and (s.x!='gas_split' or c.topology!='parallel'):
+        raise HTTPException(422, 'Пропорциональное изменение ДЭГ применимо только к доле газа.')
+    rows=[]
+    for x in values:
+        row={'x':x,'y':None,'status':'ok','message':'','target_met':None,'capacity_ok':None,'rich_ok':None}
+        try:
+            data=c.model_dump();data[s.x]=x
+            if s.proportional: data['deg_split']=x
+            result=calculate(Case.model_validate(data));p=result['plant'];d=result['design']
+            if d and d['status']!='ok':
+                row.update(status=d['status'],message=d['message'])
+            elif p is None:
+                row.update(status='unsupported',message='Нет расчётного режима.')
+            else:
+                row.update(target_met=p['target_met'],capacity_ok=p['capacity_ok'],rich_ok=p['rich_ok'])
+                if s.scope=='plant':
+                    obj=p
+                    for key in path.split('.'): obj=obj.get(key) if isinstance(obj,dict) else None
+                else:
+                    line=p['lines'][0 if s.scope=='a' else 1]
+                    absorber=line['absorber']
+                    obj=None if not line['active'] else line.get(path) if path in ('load_pct','lean_flow_kg_h') else absorber.get('rich_pct' if s.y=='rich_pct' else path) if absorber else None
+                if obj is None or not isfinite(obj):
+                    row.update(status='undefined',message='Показатель не определён для этого режима.')
+                else:
+                    row['y']=obj*scale
+                    if not all((p['target_met'],p['capacity_ok'],p['rich_ok'])):
+                        row.update(status='warning',message='; '.join(k for k,ok in [('ТТР не достигнута',p['target_met']),('Превышена номинальная мощность',p['capacity_ok']),('Нарушен предел насыщенного ДЭГ',p['rich_ok'])] if not ok))
+        except ValidationError as e:
+            row.update(status='invalid',message='; '.join(f"{v['loc'][-1]}: {v['msg']}" for v in e.errors()))
+        except HTTPException as e:
+            row.update(status='invalid',message=str(e.detail))
+        rows.append(row)
+    return {'spec':s.model_dump(),'x_label':SWEEP_X[s.x][0],'y_label':SWEEP_Y[s.y][0],'rows':rows}
 
 @app.get('/api/methodology')
 def methodology():
