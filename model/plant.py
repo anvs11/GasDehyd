@@ -192,7 +192,13 @@ def solve_plant(p: PlantInput) -> PlantResult:
     rich_ok=True
     if p.rich_min_pct is not None:
         for l in lines:
-            if l.absorber and l.absorber.rich_pct is not None and l.absorber.rich_pct<p.rich_min_pct-1e-8:
+            if l.gas_flow_std_m3_day<=0:
+                continue
+            pct=l.absorber.rich_pct if l.absorber else None
+            if pct is None:
+                rich_ok=False
+                warnings.append(f'{l.tag}: предел насыщенного ДЭГ {p.rich_min_pct:g}% не проверяется: линия с газом работает без подачи ДЭГ.')
+            elif pct<p.rich_min_pct-1e-8:
                 rich_ok=False
                 warnings.append(f'{l.tag}: концентрация насыщенного ДЭГ ниже заданного предела {p.rich_min_pct:g}%.')
     target_met=point_out<=p.target_point_c+1e-7

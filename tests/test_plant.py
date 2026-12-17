@@ -43,6 +43,12 @@ class PlantTests(unittest.TestCase):
         r=solve_plant(parallel_lines(deg_split=0))
         self.assertEqual(r.lines[0].absorber.water_kg_h,0)
         self.assertAlmostEqual(r.lines[0].absorber.outlet_w,r.inlet_w,12)
+    def test_rich_limit_not_assumed_without_deg(self):
+        r=solve_plant(parallel_lines(deg_split=0,rich_min_pct=96))
+        self.assertFalse(r.rich_ok)
+        self.assertTrue(any('без подачи ДЭГ' in w for w in r.warnings))
+        p=reserve_line(parallel_lines(rich_min_pct=96),'А-101')
+        self.assertTrue(solve_plant(p).rich_ok)
     def test_no_circulation(self):
         r=solve_plant(parallel_lines(AbsorberInput(lean_flow_kg_h=0,contact_temp_c=35)))
         self.assertEqual(r.water_kg_h,0); self.assertAlmostEqual(r.outlet_point_c,30,10)

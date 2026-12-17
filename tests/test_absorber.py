@@ -36,6 +36,13 @@ class AbsorberTests(unittest.TestCase):
             r=solve_absorber(replace(self.a,**kwargs))
             self.assertEqual(r.water_kg_h,0)
             self.assertEqual(r.inlet_point_c,r.outlet_point_c)
+    def test_no_transfer_keeps_inlet_guard(self):
+        for kwargs in ({'lean_flow_kg_h':0},{'trays':0},{'efficiency':0}):
+            with self.assertRaises(ModelError):
+                solve_absorber(replace(self.a,gas_temp_c=45,contact_temp_c=35,inlet_point_c=40,**kwargs))
+            r=solve_absorber(replace(self.a,**kwargs))
+            self.assertEqual(r.status,'no_transfer')
+            self.assertEqual(r.outlet_point_c,r.inlet_point_c)
     def test_equilibrium_stage(self):
         r=solve_absorber(replace(self.a,trays=1,efficiency=1))
         self.assertAlmostEqual(r.outlet_w,r.stages[0].equilibrium_w,places=10)

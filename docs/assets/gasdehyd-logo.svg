@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">GasDehyd</title>
+  <desc id="desc">Абсорбционная колонна, восходящий газовый поток и капля воды.</desc>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#10263B"/>
+  <rect x="9" y="9" width="238" height="238" rx="53" fill="none" stroke="#32536B" stroke-width="2"/>
+  <!-- Column and process connections -->
+  <g stroke="#EAF5FA" stroke-width="7" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="77" y="43" width="86" height="170" rx="36"/>
+    <path d="M120 43V26H176"/>
+    <path d="M77 179H43"/>
+    <path d="M120 213V230H176"/>
+  </g>
+  <!-- Trays -->
+  <g stroke="#7395AC" stroke-width="5" stroke-linecap="round" fill="none">
+    <path d="M89 88H151M89 128H151M89 168H151"/>
+  </g>
+  <!-- Rising gas -->
+  <g stroke="#54C7F5" stroke-width="8" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M119 190V68"/>
+    <path d="M105 82L119 68L133 82"/>
+  </g>
+  <!-- Water removal -->
+  <path d="M188 100C181 115 164 132 164 148A24 24 0 0 0 212 148C212 132 195 115 188 100Z" fill="#2DD4BF" stroke="#10263B" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M176 148C176 155 180 160 185 162" fill="none" stroke="#B9FFF2" stroke-width="4" stroke-linecap="round"/>
+</svg>

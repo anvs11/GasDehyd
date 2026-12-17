@@ -14,14 +14,39 @@ function drawFlowsheet(data,animate){
  equip('S',116,182,58,86,'С-101*','Сепаратор','vessel','<path d="M120 244H170" stroke="var(--wet)" stroke-width="2"/>');
  box('feed',20,43,196,'G-01 / Входной газ',[`Q: ${fmt(c.q,2)} млн ст. м³/сут`,`P: ${fmt(c.pressure,2)} МПа абс.`,`T: ${fmt(c.gas_temp,1)} °C`,`ТТР: ${val(p?.inlet_point_c,'°C')}`,`W: ${val(p?.inlet_w,'г/м³',3)}`]);
  // Gas manifold and rich/lean headers. Gas inlet approaches each column from left.
+ const dot=(x,y,k)=>svg+=`<circle cx="${x}" cy="${y}" r="3.2" fill="var(--${k})" stroke="var(--panel)" stroke-width="1"/>`;
+ const plugY=(x,y)=>svg+=`<path d="M${x-5} ${y}H${x+5}" stroke="var(--muted)" stroke-width="2.4" opacity=".65" fill="none"/>`;
+ const plugX=(x,y)=>svg+=`<path d="M${x} ${y-5}V${y+5}" stroke="var(--muted)" stroke-width="2.4" opacity=".65" fill="none"/>`;
+ const hseg=(xa,xb,y,k)=>{
+  if(k!=='off'){pipe(`M${xa} ${y}H${xb}`,k,false);return;}
+  const a=Math.min(xa,xb)+6,b=Math.max(xa,xb)-6;
+  if(b>a){pipe(`M${a} ${y}H${b}`,'off',false);plugX(a,y);plugX(b,y);}
+ };
  positions.forEach((x,i)=>{
   const l=lines[i],active=l?l.active:(c.topology==='reserve_a'?i===0:c.topology==='reserve_b'?i===1:true),a=l?.absorber,tag=i?'А-102':'А-101',w=76;
-  if(i===0)pipe(`M240 ${feedY}H${x}` ,active?'wet':'off');else pipe(`M240 ${feedY}V310H${x-25}V${feedY}H${x}`,active?'wet':'off');
-  pipe(`M${x+38} 112V72`,active?'dry':'off',false);
-  pipe(`M${x+38} 280V337`,active&&l?.lean_flow_kg_h!==0?'lean':'off',false);
-
-  // Lean branches routed through a dedicated return header, over the inlet at y=85.
-  pipe(`M${x+100} 95V133H${x+w}`,active&&l?.lean_flow_kg_h!==0?'lean':'off');
+  if(i===0){
+   if(active)pipe(`M240 ${feedY}H${x}`,'wet');
+   else{pipe(`M246 ${feedY}H${x}`,'off');plugX(246,feedY);}
+  }else{
+   if(active)pipe(`M240 ${feedY}V310H${x-25}V${feedY}H${x}`,'wet');
+   else{pipe(`M240 ${feedY+6}V310H${x-25}V${feedY}H${x}`,'off');plugY(240,feedY+6);}
+  }
+  if(active){
+   pipe(`M${x+38} 112V72`,'dry',false);dot(x+38,72,'dry');
+  }else{
+   pipe(`M${x+38} 112V78`,'off',false);plugY(x+38,78);
+  }
+  if(active&&l?.lean_flow_kg_h!==0){
+   pipe(`M${x+38} 280V337`,'lean',false);dot(x+38,337,'lean');
+  }else{
+   pipe(`M${x+38} 280V331`,'off',false);plugY(x+38,331);
+  }
+  // Lean branches routed through a dedicated return header, above the inlet.
+  if(active&&l?.lean_flow_kg_h!==0){
+   pipe(`M${x+100} 95V133H${x+w}`,'lean');dot(x+100,95,'lean');
+  }else{
+   pipe(`M${x+100} 101V133H${x+w}`,'off');plugY(x+100,101);
+  }
   let body=`<rect class="equip" x="${x}" y="112" width="76" height="168" rx="34"/>`;
   for(let y=149;y<258;y+=22)body+=`<path d="M${x+10} ${y}H${x+66}" stroke="var(--muted)" stroke-width="1.3" stroke-dasharray="9 3"/>`;
   if(active)body+=`<path d="M${x+24} 250V145" stroke="var(--wet)" stroke-width="2" marker-end="url(#ar-wet)"/>`;if(active&&l?.lean_flow_kg_h>0)body+=`<path d="M${x+51} 145V250" stroke="var(--lean)" stroke-width="2" marker-end="url(#ar-lean)"/>`;
@@ -29,9 +54,10 @@ function drawFlowsheet(data,animate){
   box(`gas${i+1}`,x-100,3,150,`${tag} / Газ`,[active?`Q: ${fmt(l?.gas_flow_std_m3_day/1e6,2)} млн м³/сут`:'Нет потока',`ТТР: ${val(a?.outlet_point_c,'°C')}`]);
   box(`deg${i+1}`,x+82,166,130,`${tag} / Режим`,[`ДЭГ: ${val(l?.lean_flow_kg_h/1000,'т/ч')}`,`C нас.: ${val(a?.rich_pct,'%')}`,`Нагрузка: ${val(l?.load_pct,'%',1)}`]);
  });
- if(dual)pipe(`M${positions[0]+38} 72H${positions[1]+38}`,lines[0]?.active===false?'off':'dry',false);pipe(`M${positions.at(-1)+38} 72H1100`,'dry');box('out',866,3,230,'G-04 / Осушенный газ',[`ТТР: ${val(p?.outlet_point_c,'°C')}`,`W: ${val(p?.outlet_w,'г/м³',3)}`]);
- if(dual)pipe(`M${positions[0]+38} 337H${positions[1]+38}`,lines[0]?.lean_flow_kg_h===0?'off':'lean',false);pipe(`M${positions.at(-1)+38} 337H745`,r?.rich_flow_kg_h===0?'off':'lean');
- if(dual)pipe(`M${positions[1]+100} 95H${positions[0]+100}`,lines[0]?.lean_flow_kg_h===0?'off':'lean',false);pipe(`M1010 95H${positions.at(-1)+100}`,r?.lean_flow_kg_h===0?'off':'lean',false);
+ if(dual&&lines[0]?.active&&lines[1]?.active)dot(240,feedY,'wet');
+ if(dual)hseg(positions[0]+38,positions[1]+38,72,lines[0]?.active===false?'off':'dry');pipe(`M${positions.at(-1)+38} 72H1100`,'dry');box('out',866,3,230,'G-04 / Осушенный газ',[`ТТР: ${val(p?.outlet_point_c,'°C')}`,`W: ${val(p?.outlet_w,'г/м³',3)}`]);
+ if(dual)hseg(positions[0]+38,positions[1]+38,337,lines[0]?.lean_flow_kg_h===0?'off':'lean');pipe(`M${positions.at(-1)+38} 337H745`,r?.rich_flow_kg_h===0?'off':'lean');
+ if(dual)hseg(positions[1]+100,positions[0]+100,95,lines[0]?.lean_flow_kg_h===0?'off':'lean');pipe(`M1010 95H${positions.at(-1)+100}`,r?.lean_flow_kg_h===0?'off':'lean',false);
  // Rich stream to pressure reduction, flash and filter, then two independent exchanger ports.
  pipe('M745 337V414H697','lean');
  group('V','К-101 редуцирование',`<path class="equip" d="M670 403L695 425V403L670 425Z"/>${text(682,442,'К-101*','tag','middle')}`,'concept');

@@ -93,11 +93,11 @@ def solve_absorber(a: AbsorberInput) -> AbsorberResult:
     warnings = []
     if a.contact_temp_c < a.gas_temp_c+5:
         warnings.append('Не соблюдён ориентир лекции: температура тощего гликоля на 5–10 °C выше температуры газа; риск конденсации углеводородов не рассчитывается.')
+    if point > a.contact_temp_c + 1e-9:
+        raise ModelError('ТТР входа выше температуры контакта: возможна конденсация, не описанная моделью.')
     L = a.lean_flow_kg_h
     if L == 0 or a.trays == 0 or a.efficiency == 0:
         return AbsorberResult(a.q_std_m3_day,a.pressure_mpa,point,point,eq_point,w_in,w_in,0.,L,a.lean_pct,L,a.lean_pct if L else None,0.,0.,(),0.,0.,'no_transfer',tuple(warnings))
-    if point > a.contact_temp_c + 1e-9:
-        raise ModelError('ТТР входа выше температуры контакта: возможна конденсация, не описанная моделью.')
     if w_in < w_eq - 1e-12:
         raise ModelError('Газ суше равновесия над тощим ДЭГ: возможно увлажнение. Этот режим пока не поддерживается.')
     scale_w = max(0.,w_in-w_eq)
